@@ -1,0 +1,17 @@
+{
+  "buy": "F1",
+  "sell": "F2",
+  "cancel_all": "F3",
+  "size_increase": "=",
+  "size_decrease": "-",
+  "size_1x": "1",
+  "size_2x": "2",
+  "size_3x": "3",
+  "size_4x": "4",
+  "size_5x": "5",
+  "reduce_25": "F5",
+  "reduce_50": "F6",
+  "reduce_75": "F7",
+  "increase_50": "F8",
+  "increase_100": "F9"
+}
