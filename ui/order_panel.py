@@ -1,14 +1,13 @@
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import asyncio
 import logging
 
-import psycopg2
-import psycopg2.extras
+from utils.db import get_cursor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QDoubleSpinBox, QComboBox, QGroupBox, QTextEdit
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut
 
 logger = logging.getLogger(__name__)
@@ -21,16 +20,10 @@ SZ_DECIMALS = {
     "SUI": 1, "HYPE": 2, "LINK": 2, "NEAR": 1,
 }
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 5433,
-    "database": "borskurser",
-    "user": "root",
-    "password": "password",
-}
-
 
 class OrderPanel(QWidget):
+    data_warning = pyqtSignal(str)  # tom sträng = ingen varning
+
     def __init__(self, client, parent=None):
         super().__init__(parent)
         self.client = client
@@ -45,7 +38,7 @@ class OrderPanel(QWidget):
         self._hl_low: float | None = None
         self.tp_pct = 1.0
         self._build_ui()
-        asyncio.ensure_future(self._refresh_high_low())
+        asyncio.ensure_future(self._high_low_loop())
         asyncio.ensure_future(self._balance_loop())
 
     def _build_ui(self):
@@ -234,12 +227,12 @@ class OrderPanel(QWidget):
 
         # Buy / Sell buttons
         trade_row = QHBoxLayout()
-        self.buy_btn = QPushButton("KÖP (F1)")
+        self.buy_btn = QPushButton("LONG (F1)")
         self.buy_btn.setStyleSheet("background-color: #00aa44; color: white; font-weight: bold; font-size: 14px;")
         self.buy_btn.setFixedHeight(44)
         self.buy_btn.clicked.connect(self.on_buy)
 
-        self.sell_btn = QPushButton("SÄLJ (F2)")
+        self.sell_btn = QPushButton("SHORT (F10)")
         self.sell_btn.setStyleSheet("background-color: #cc2233; color: white; font-weight: bold; font-size: 14px;")
         self.sell_btn.setFixedHeight(44)
         self.sell_btn.clicked.connect(self.on_sell)
@@ -249,7 +242,7 @@ class OrderPanel(QWidget):
         layout.addLayout(trade_row)
 
         # Stäng position
-        self.close_btn = QPushButton("STÄNG POSITION (Ctrl+W)")
+        self.close_btn = QPushButton("CLOSE POSITION (Ctrl+W)")
         self.close_btn.setStyleSheet("background-color: #cc2233; color: white; font-weight: bold; font-size: 13px;")
         self.close_btn.setFixedHeight(40)
         self.close_btn.clicked.connect(self.on_close_position)
@@ -258,7 +251,7 @@ class OrderPanel(QWidget):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self.on_close_position)
 
         # Cancel button
-        self.cancel_btn = QPushButton("CANCEL ALLA (F3)")
+        self.cancel_btn = QPushButton("CANCEL ALL (F3)")
         self.cancel_btn.setStyleSheet("background-color: #555555; color: white;")
         self.cancel_btn.clicked.connect(self.on_cancel_all)
         layout.addWidget(self.cancel_btn)
@@ -381,29 +374,30 @@ class OrderPanel(QWidget):
 
     def _fetch_high_low(self, coin: str, timeframe: str):
         try:
-            conn = psycopg2.connect(**DB_CONFIG)
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            with get_cursor() as cur:
                 cur.execute(
-                    """
-                    SELECT high, low
-                    FROM ohlcv
-                    WHERE ticker = %s AND timeframe = %s
-                    ORDER BY datetime DESC
-                    LIMIT 1
-                    """,
+                    "SELECT high, low, datetime FROM ohlcv WHERE ticker = %s AND timeframe = %s ORDER BY datetime DESC LIMIT 1",
                     (coin, timeframe),
                 )
                 row = cur.fetchone()
-            conn.close()
             if row:
-                return float(row["high"]), float(row["low"])
+                return float(row["high"]), float(row["low"]), row["datetime"]
         except Exception as e:
             logger.error(f"_fetch_high_low fel: {e}")
-        return None, None
+        return None, None, None
+
+    # Max ålder per timeframe innan varning visas
+    _STALE_LIMITS = {
+        "5min": timedelta(minutes=15),
+        "15min": timedelta(minutes=30),
+        "1H":   timedelta(hours=2),
+        "4H":   timedelta(hours=8),
+        "D":    timedelta(days=2),
+    }
 
     async def _refresh_high_low(self):
         loop = asyncio.get_event_loop()
-        high, low = await loop.run_in_executor(
+        high, low, candle_dt = await loop.run_in_executor(
             None, self._fetch_high_low, self.current_coin, self.sl_timeframe
         )
         self._hl_high = high
@@ -416,6 +410,35 @@ class OrderPanel(QWidget):
             self.low_btn.setText(f"Low: ${low:,.2f}")
         else:
             self.low_btn.setText("Low: —")
+
+        # Åldersvarning via signal
+        if candle_dt is not None:
+            now = datetime.now(timezone.utc)
+            if candle_dt.tzinfo is None:
+                candle_dt = candle_dt.replace(tzinfo=timezone.utc)
+            age = now - candle_dt
+            limit = self._STALE_LIMITS.get(self.sl_timeframe, timedelta(hours=2))
+            if age > limit:
+                total_minutes = int(age.total_seconds()) // 60
+                days = total_minutes // 1440
+                hours = (total_minutes % 1440) // 60
+                mins = total_minutes % 60
+                if days:
+                    age_str = f"{days}d {hours}h"
+                elif hours:
+                    age_str = f"{hours}h {mins}min"
+                else:
+                    age_str = f"{mins} min"
+                self.data_warning.emit(f"⚠ DB-data {age_str} gammal — starta schedulern")
+            else:
+                self.data_warning.emit("")
+        else:
+            self.data_warning.emit("")
+
+    async def _high_low_loop(self):
+        while True:
+            await self._refresh_high_low()
+            await asyncio.sleep(60)
 
     def _set_sl_tf_active(self, tf: str):
         for t, btn in self._sl_tf_buttons.items():

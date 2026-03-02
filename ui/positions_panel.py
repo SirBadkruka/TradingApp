@@ -54,6 +54,10 @@ class PositionsPanel(QWidget):
         font.setBold(True)
         self.table.horizontalHeader().setFont(font)
 
+        self.table.setStyleSheet(
+            "QTableWidget { background-color: #2a2a2a; color: #eeeeee; gridline-color: #444444; }"
+            "QHeaderView::section { background-color: #333333; color: #eeeeee; border: 1px solid #444444; }"
+        )
         self.table.setColumnWidth(0, 70)   # Coin
         self.table.setColumnWidth(1, 100)  # Size
         self.table.setColumnWidth(2, 80)   # Riktning
@@ -130,7 +134,7 @@ class PositionsPanel(QWidget):
             pnl_color = "#66dd66" if unrealized_pnl >= 0 else "#dd6666"
             pnl_bg = "#1a4a1a" if unrealized_pnl >= 0 else "#4a1a1a"
 
-            def cell(text, bg=None, fg="#cccccc", bold=False):
+            def cell(text, bg=None, fg="#eeeeee", bold=False):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if bg:
@@ -154,7 +158,7 @@ class PositionsPanel(QWidget):
 
             close_btn = QPushButton("Stäng")
             close_btn.setStyleSheet(
-                "background-color: #883300; color: white; font-weight: bold; border-radius: 3px;"
+                "background-color: #cc2233; color: white; font-weight: bold; border-radius: 3px;"
             )
             close_btn.clicked.connect(lambda _, c=coin: asyncio.ensure_future(self._close(c)))
             self.table.setCellWidget(row, 6, close_btn)

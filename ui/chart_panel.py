@@ -1,8 +1,7 @@
 import asyncio
 import logging
 
-import psycopg2
-import psycopg2.extras
+from utils.db import get_cursor
 import pyqtgraph as pg
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox
@@ -22,13 +21,6 @@ SIGNAL_BORDER = {
     "neutral": "2px solid #555555",
 }
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 5433,
-    "database": "borskurser",
-    "user": "root",
-    "password": "password",
-}
 
 pg.setConfigOption("background", "#1e1e1e")
 pg.setConfigOption("foreground", "#cccccc")
@@ -179,7 +171,7 @@ class ChartPanel(QWidget):
         for c, btn in self._coin_buttons.items():
             border = SIGNAL_BORDER.get(self._coin_signals.get(c, "neutral"), "2px solid #555555")
             if c == coin:
-                btn.setStyleSheet(f"background-color: #666666; color: white; font-weight: bold; border: {border};")
+                btn.setStyleSheet(f"background-color: #225588; color: white; font-weight: bold; border: {border};")
             else:
                 btn.setStyleSheet(f"border: {border};")
 
@@ -187,7 +179,7 @@ class ChartPanel(QWidget):
         for t, btn in self._tf_buttons.items():
             border = SIGNAL_BORDER.get(self._tf_signals.get(t, "neutral"), "2px solid #555555")
             if t == tf:
-                btn.setStyleSheet(f"background-color: #666666; color: white; font-weight: bold; border: {border};")
+                btn.setStyleSheet(f"background-color: #225588; color: white; font-weight: bold; border: {border};")
             else:
                 btn.setStyleSheet(f"border: {border};")
 
@@ -203,55 +195,34 @@ class ChartPanel(QWidget):
 
     # ------------------------------------------------------------------
 
-    def _fetch_signals(self, coin: str) -> dict[str, str]:
-        conn = psycopg2.connect(**DB_CONFIG)
-        try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT timeframe, signal FROM ticker_signals WHERE ticker = %s",
-                    (coin,),
-                )
-                return {row["timeframe"]: row["signal"] for row in cur.fetchall()}
-        finally:
-            conn.close()
-
-    def _fetch_all_coin_signals(self, tf: str) -> dict[str, str]:
-        conn = psycopg2.connect(**DB_CONFIG)
-        try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT ticker, signal FROM ticker_signals WHERE timeframe = %s",
-                    (tf,),
-                )
-                return {row["ticker"]: row["signal"] for row in cur.fetchall()}
-        finally:
-            conn.close()
-
     def _fetch_chart_data(self, coin: str, tf: str, limit: int):
-        ohlcv = self._fetch_ohlcv(coin, tf, limit + 200)
-        levels = self.client.get_position_levels(coin)
-        signals = self._fetch_signals(coin)
-        coin_signals = self._fetch_all_coin_signals(tf)
-        return ohlcv, levels, signals, coin_signals
+        with get_cursor() as cur:
+            cur.execute(
+                """
+                SELECT datetime, open, high, low, close, volume
+                FROM ohlcv
+                WHERE ticker = %s AND timeframe = %s
+                ORDER BY datetime DESC
+                LIMIT %s
+                """,
+                (coin, tf, limit + 200),
+            )
+            ohlcv = list(reversed(cur.fetchall()))
 
-    def _fetch_ohlcv(self, coin: str, tf: str, limit: int):
-        conn = psycopg2.connect(**DB_CONFIG)
-        try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    """
-                    SELECT datetime, open, high, low, close, volume
-                    FROM ohlcv
-                    WHERE ticker = %s AND timeframe = %s
-                    ORDER BY datetime DESC
-                    LIMIT %s
-                    """,
-                    (coin, tf, limit),
-                )
-                rows = cur.fetchall()
-        finally:
-            conn.close()
-        return list(reversed(rows))
+            cur.execute(
+                "SELECT timeframe, signal FROM ticker_signals WHERE ticker = %s",
+                (coin,),
+            )
+            signals = {row["timeframe"]: row["signal"] for row in cur.fetchall()}
+
+            cur.execute(
+                "SELECT ticker, signal FROM ticker_signals WHERE timeframe = %s",
+                (tf,),
+            )
+            coin_signals = {row["ticker"]: row["signal"] for row in cur.fetchall()}
+
+        levels = self.client.get_position_levels(coin)
+        return ohlcv, levels, signals, coin_signals
 
     async def _refresh(self):
         self.refresh_btn.setEnabled(False)
@@ -299,9 +270,16 @@ class ChartPanel(QWidget):
         all_closes = [float(row["close"]) for row in rows]
 
         ma20_all, ma200_all = [], []
-        for i in range(len(all_closes)):
-            ma20_all.append(sum(all_closes[max(0, i - 19):i + 1]) / min(i + 1, 20))
-            ma200_all.append(sum(all_closes[max(0, i - 199):i + 1]) / min(i + 1, 200))
+        sum20 = sum200 = 0.0
+        for i, c in enumerate(all_closes):
+            sum20 += c
+            sum200 += c
+            if i >= 20:
+                sum20 -= all_closes[i - 20]
+            if i >= 200:
+                sum200 -= all_closes[i - 200]
+            ma20_all.append(sum20 / min(i + 1, 20))
+            ma200_all.append(sum200 / min(i + 1, 200))
 
         # Visa bara de senaste display_limit candlarna
         rows = rows[-display_limit:]

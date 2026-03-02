@@ -1,6 +1,6 @@
 {
   "buy": "F1",
-  "sell": "F2",
+  "sell": "F10",
   "cancel_all": "F3",
   "size_increase": "=",
   "size_decrease": "-",

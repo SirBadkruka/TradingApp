@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QStatusBar, QPushButton, QMessageBox, QTabWidget, QLabel
@@ -10,6 +11,8 @@ from ui.order_panel import OrderPanel
 from ui.strategy_panel import StrategyPanel
 from ui.signal_panel import SignalPanel
 from ui.chart_panel import ChartPanel
+from ui.funding_panel import FundingPanel
+from ui.signal_tot_panel import SignalTotPanel
 from ui.hotkey_settings import HotkeySettingsDialog
 from ui.positions_panel import PositionsPanel
 from ui.api_settings import ApiSettingsDialog
@@ -40,7 +43,20 @@ class MainWindow(QMainWindow):
         self.conn_label = QLabel()
         self.conn_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._update_conn_label()
-        top_row.addWidget(self.conn_label, stretch=1)
+        top_row.addWidget(self.conn_label)
+
+        self.stale_label = QLabel("")
+        self.stale_label.setStyleSheet("color: #cc6600; font-weight: bold; font-size: 10px; padding: 2px 6px;")
+        self.stale_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        top_row.addWidget(self.stale_label, stretch=1)
+
+        self.fetch_btn = QPushButton("↻ Uppdatera")
+        self.fetch_btn.setFixedWidth(90)
+        self.fetch_btn.setStyleSheet(
+            "background-color: #2a4a2a; color: #88cc88; font-size: 11px; border-radius: 4px; padding: 4px;"
+        )
+        self.fetch_btn.clicked.connect(lambda: asyncio.ensure_future(self._fetch_data_once()))
+        top_row.addWidget(self.fetch_btn)
 
         self.env_btn = QPushButton()
         self.env_btn.setFixedWidth(110)
@@ -62,11 +78,17 @@ class MainWindow(QMainWindow):
         self.signal_panel = SignalPanel(self.client)
         self.tabs.addTab(self.signal_panel, "Signal")
 
+        self.signal_tot_panel = SignalTotPanel(self.client)
+        self.tabs.addTab(self.signal_tot_panel, "SignalTot")
+
         self.chart_panel = ChartPanel(self.client)
         self.tabs.addTab(self.chart_panel, "Graf")
 
         self.positions_panel = PositionsPanel(self.client)
         self.tabs.addTab(self.positions_panel, "Positioner")
+
+        self.funding_panel = FundingPanel(self.client)
+        self.tabs.addTab(self.funding_panel, "Funding")
 
         layout.addWidget(self.tabs)
 
@@ -160,6 +182,24 @@ class MainWindow(QMainWindow):
         self.ws_feed.price_updated.connect(self.order_panel.update_price)
         self.ws_feed.price_updated.connect(self.strategy_panel.update_price)
         self.ws_feed.price_updated.connect(self._on_price_update)
+        self.order_panel.data_warning.connect(self.stale_label.setText)
+
+    async def _fetch_data_once(self):
+        self.fetch_btn.setEnabled(False)
+        self.fetch_btn.setText("Hämtar...")
+        self.status_bar.showMessage("Hämtar data från Hyperliquid...")
+        try:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, lambda: subprocess.run(
+                ["python3", "/home/ofor/tradingdatabas/scheduler.py", "--once"],
+                timeout=120
+            ))
+            self.status_bar.showMessage("Datauppdatering klar!")
+        except Exception as e:
+            self.status_bar.showMessage(f"Fel vid uppdatering: {e}")
+        finally:
+            self.fetch_btn.setEnabled(True)
+            self.fetch_btn.setText("↻ Uppdatera")
 
     def _on_price_update(self, coin: str, price: float):
         self.status_bar.showMessage(f"{coin}: ${price:,.2f}")
@@ -192,4 +232,8 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         if second == QMessageBox.StandardButton.Yes:
+            subprocess.run(
+                ["python3", "/home/ofor/tradingdatabas/scheduler.py", "--stop"],
+                timeout=5
+            )
             QApplication.quit()

@@ -168,7 +168,7 @@ class StrategyPanel(QWidget):
     def _set_tf_active(self, tf: str):
         for t, btn in self._tf_buttons.items():
             if t == tf:
-                btn.setStyleSheet("background-color: #444444; color: white; font-weight: bold;")
+                btn.setStyleSheet("background-color: #225588; color: white; font-weight: bold;")
             else:
                 btn.setStyleSheet("")
 

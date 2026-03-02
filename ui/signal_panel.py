@@ -2,8 +2,7 @@ import asyncio
 import logging
 from datetime import datetime
 
-import psycopg2
-import psycopg2.extras
+from utils.db import get_cursor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QTableWidget, QTableWidgetItem, QSpinBox, QHeaderView
@@ -15,20 +14,12 @@ logger = logging.getLogger(__name__)
 
 TIMEFRAMES = ["5min", "15min", "1H", "4H", "D"]
 TICKERS = ["BTC", "ETH", "SOL", "LINK", "SUI", "RENDER", "NEAR", "S", "HYPE", "FARTCOIN"]
-COLUMNS = ["Coin"] + TIMEFRAMES + ["D(%)"]
+COLUMNS = ["Coin"] + TIMEFRAMES + ["5min(%)", "15min(%)", "D(%)", "ATR 5min", "ATR 15min", "ATR 1H"]
 
 SIGNAL_STYLE = {
-    "bullish":  {"bg": "#1a4a1a", "fg": "#66dd66"},
-    "bearish":  {"bg": "#4a1a1a", "fg": "#dd6666"},
-    "neutral":  {"bg": "#525252", "fg": "#aaaaaa"},
-}
-
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 5433,
-    "database": "borskurser",
-    "user": "root",
-    "password": "password",
+    "bullish":  {"bg": "#77cc77", "fg": "#004400"},
+    "bearish":  {"bg": "#ee7777", "fg": "#440000"},
+    "neutral":  {"bg": "#4a4a4a", "fg": "#eeeeee"},
 }
 
 
@@ -75,6 +66,10 @@ class SignalPanel(QWidget):
         font.setBold(True)
         self.table.horizontalHeader().setFont(font)
 
+        self.table.setStyleSheet(
+            "QTableWidget { background-color: #2a2a2a; color: #eeeeee; gridline-color: #444444; }"
+            "QHeaderView::section { background-color: #333333; color: #eeeeee; border: 1px solid #444444; }"
+        )
         self.table.setColumnWidth(0, 90)   # Coin
         header = self.table.horizontalHeader()
         for col in range(1, len(COLUMNS)):
@@ -88,44 +83,47 @@ class SignalPanel(QWidget):
 
     # ------------------------------------------------------------------
 
-    def _fetch_data(self) -> tuple[dict[str, dict[str, str]], dict[str, float | None]]:
-        conn = psycopg2.connect(**DB_CONFIG)
-        try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                # Signaler per timeframe
-                cur.execute(
-                    """
-                    SELECT ticker, timeframe, signal
-                    FROM ticker_signals
-                    WHERE timeframe = ANY(%s)
-                    ORDER BY ticker, timeframe
-                    """,
-                    (TIMEFRAMES,),
-                )
-                signal_rows = cur.fetchall()
+    def _fetch_data(self) -> tuple[dict[str, dict[str, str]], dict[str, float | None], dict[str, float | None], dict[str, float | None], dict[str, float | None], dict[str, float | None], dict[str, float | None]]:
+        pct_sql = """
+            SELECT DISTINCT ON (ticker) ticker, pct
+            FROM (
+                SELECT ticker,
+                       ROUND(
+                         (close - LAG(close) OVER (PARTITION BY ticker ORDER BY datetime))
+                         / LAG(close) OVER (PARTITION BY ticker ORDER BY datetime) * 100
+                       , 2) AS pct,
+                       datetime
+                FROM ohlcv
+                WHERE timeframe = %s
+                  AND datetime >= NOW() - INTERVAL '3 days'
+            ) sub
+            WHERE pct IS NOT NULL
+            ORDER BY ticker, datetime DESC
+        """
+        with get_cursor() as cur:
+            cur.execute(
+                "SELECT ticker, timeframe, signal FROM ticker_signals WHERE timeframe = ANY(%s) ORDER BY ticker, timeframe",
+                (TIMEFRAMES,),
+            )
+            signal_rows = cur.fetchall()
 
-                # D(%) — senaste dagliga förändringen
-                cur.execute(
-                    """
-                    SELECT DISTINCT ON (ticker) ticker, pct
-                    FROM (
-                        SELECT ticker,
-                               ROUND(
-                                 (close - LAG(close) OVER (PARTITION BY ticker ORDER BY datetime))
-                                 / LAG(close) OVER (PARTITION BY ticker ORDER BY datetime) * 100
-                               , 2) AS pct,
-                               datetime
-                        FROM ohlcv
-                        WHERE timeframe = 'D'
-                          AND datetime >= NOW() - INTERVAL '3 days'
-                    ) sub
-                    WHERE pct IS NOT NULL
-                    ORDER BY ticker, datetime DESC
-                    """
-                )
-                pct_rows = cur.fetchall()
-        finally:
-            conn.close()
+            cur.execute(pct_sql, ("5min",))
+            pct5_rows = cur.fetchall()
+
+            cur.execute(pct_sql, ("15min",))
+            pct15_rows = cur.fetchall()
+
+            cur.execute(pct_sql, ("D",))
+            pctD_rows = cur.fetchall()
+
+            cur.execute("SELECT ticker, atr_exp FROM atr WHERE timeframe = '5min'")
+            atr5_rows = cur.fetchall()
+
+            cur.execute("SELECT ticker, atr_exp FROM atr WHERE timeframe = '15min'")
+            atr15_rows = cur.fetchall()
+
+            cur.execute("SELECT ticker, atr_exp FROM atr WHERE timeframe = '1H'")
+            atr1h_rows = cur.fetchall()
 
         signals: dict[str, dict[str, str]] = {}
         for row in signal_rows:
@@ -134,17 +132,22 @@ class SignalPanel(QWidget):
                 signals[t] = {}
             signals[t][row["timeframe"]] = row["signal"]
 
-        pct: dict[str, float | None] = {row["ticker"]: float(row["pct"]) for row in pct_rows}
+        pct5:  dict[str, float | None] = {row["ticker"]: float(row["pct"]) for row in pct5_rows}
+        pct15: dict[str, float | None] = {row["ticker"]: float(row["pct"]) for row in pct15_rows}
+        pctD:  dict[str, float | None] = {row["ticker"]: float(row["pct"]) for row in pctD_rows}
 
-        return signals, pct
+        def _to_atr_dict(rows) -> dict[str, float | None]:
+            return {row["ticker"]: float(row["atr_exp"]) for row in rows if row["atr_exp"] is not None}
+
+        return signals, pct5, pct15, pctD, _to_atr_dict(atr5_rows), _to_atr_dict(atr15_rows), _to_atr_dict(atr1h_rows)
 
     async def _refresh(self):
         self.status_label.setText("Hämtar...")
         self.refresh_btn.setEnabled(False)
         try:
             loop = asyncio.get_event_loop()
-            signals, pct = await loop.run_in_executor(None, self._fetch_data)
-            self._populate_table(signals, pct)
+            signals, pct5, pct15, pctD, atr5, atr15, atr1h = await loop.run_in_executor(None, self._fetch_data)
+            self._populate_table(signals, pct5, pct15, pctD, atr5, atr15, atr1h)
             self.status_label.setText(f"Uppdaterad {datetime.now().strftime('%H:%M:%S')}")
         except Exception as e:
             logger.error(f"SignalPanel refresh fel: {e}")
@@ -160,7 +163,42 @@ class SignalPanel(QWidget):
         await asyncio.sleep(self.interval_spin.value())
         await self._refresh()
 
-    def _populate_table(self, signals: dict[str, dict[str, str]], pct: dict[str, float | None]):
+    def _atr_item(self, val: float | None) -> QTableWidgetItem:
+        if val is not None:
+            text = f"{val:.3f}x"
+            bg = "#77cc77" if val >= 1.0 else "#ee7777"
+            fg = "#004400" if val >= 1.0 else "#440000"
+        else:
+            text, bg, fg = "—", "#1e1e1e", "#666666"
+        item = QTableWidgetItem(text)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setBackground(QColor(bg))
+        item.setForeground(QColor(fg))
+        return item
+
+    def _pct_item(self, val: float | None) -> QTableWidgetItem:
+        if val is not None:
+            text = f"{val:+.2f}%"
+            bg = "#77cc77" if val >= 0 else "#ee7777"
+            fg = "#004400" if val >= 0 else "#440000"
+        else:
+            text, bg, fg = "—", "#1e1e1e", "#666666"
+        item = QTableWidgetItem(text)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setBackground(QColor(bg))
+        item.setForeground(QColor(fg))
+        return item
+
+    def _populate_table(
+        self,
+        signals: dict[str, dict[str, str]],
+        pct5: dict[str, float | None],
+        pct15: dict[str, float | None],
+        pctD: dict[str, float | None],
+        atr5: dict[str, float | None],
+        atr15: dict[str, float | None],
+        atr1h: dict[str, float | None],
+    ):
         tickers = [t for t in TICKERS if t in signals]
         self.table.setRowCount(len(tickers))
 
@@ -181,20 +219,13 @@ class SignalPanel(QWidget):
                 item.setForeground(QColor(style["fg"]))
                 self.table.setItem(row_idx, col_idx, item)
 
-            # D(%)
-            pct_val = pct.get(ticker)
-            pct_col = len(COLUMNS) - 1
-            if pct_val is not None:
-                pct_text = f"{pct_val:+.2f}%"
-                bg = "#1a4a1a" if pct_val >= 0 else "#4a1a1a"
-                fg = "#66dd66" if pct_val >= 0 else "#dd6666"
-            else:
-                pct_text = "—"
-                bg = "#1e1e1e"
-                fg = "#666666"
+            # 5min(%), 15min(%), D(%)
+            pct_col = len(TIMEFRAMES) + 1
+            self.table.setItem(row_idx, pct_col,     self._pct_item(pct5.get(ticker)))
+            self.table.setItem(row_idx, pct_col + 1, self._pct_item(pct15.get(ticker)))
+            self.table.setItem(row_idx, pct_col + 2, self._pct_item(pctD.get(ticker)))
 
-            pct_item = QTableWidgetItem(pct_text)
-            pct_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            pct_item.setBackground(QColor(bg))
-            pct_item.setForeground(QColor(fg))
-            self.table.setItem(row_idx, pct_col, pct_item)
+            # ATR-exp per timeframe — grön ≥1.0 expanderande, röd <1.0 kontraherande
+            self.table.setItem(row_idx, pct_col + 3, self._atr_item(atr5.get(ticker)))
+            self.table.setItem(row_idx, pct_col + 4, self._atr_item(atr15.get(ticker)))
+            self.table.setItem(row_idx, pct_col + 5, self._atr_item(atr1h.get(ticker)))

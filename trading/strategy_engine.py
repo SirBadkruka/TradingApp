@@ -13,15 +13,9 @@ import psycopg2
 import psycopg2.extras
 from PyQt6.QtCore import QObject, pyqtSignal
 
-logger = logging.getLogger(__name__)
+from utils.db import DB_CONFIG
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 5433,
-    "database": "borskurser",
-    "user": "root",
-    "password": "password",
-}
+logger = logging.getLogger(__name__)
 
 
 class StrategyEngine(QObject):
